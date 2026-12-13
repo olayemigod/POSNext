@@ -434,6 +434,48 @@ def _aggregate_tax(taxes, account_head, rate, amount):
 	)
 
 
+def _current_invoice_outstanding(invoice, company_currency):
+	"""Positive ERPNext receivable in company currency, separate from original tender."""
+	if invoice.get("is_return") or invoice.get("return_against"):
+		return 0
+	balance = invoice.get("outstanding_amount")
+	if balance in (None, ""):
+		return None
+	balance = max(flt(balance), 0)
+	if not balance:
+		return 0
+	account_currency = invoice.get("party_account_currency")
+	if account_currency == company_currency:
+		return balance
+	if account_currency and account_currency == invoice.get("currency"):
+		rate = flt(invoice.get("conversion_rate"))
+		if rate > 0:
+			return balance * rate
+	return None
+
+
+def _current_outstanding_total(transactions):
+	balances = [row.get("current_outstanding_amount") for row in transactions]
+	return None if any(balance is None for balance in balances) else sum(balances)
+
+
+def _get_authorized_opening_shift(name):
+	"""Resolve native shift and access before projecting current invoice balances."""
+	if not name:
+		frappe.throw(_("POS Opening Shift is required."))
+	shift = frappe.get_doc("POS Opening Shift", name)
+	shift.check_permission("read")
+	if shift.user != frappe.session.user and frappe.session.user != "Administrator":
+		manager_roles = {"System Manager", "Sales Manager", "Nexus POS Manager"}
+		if not manager_roles.intersection(frappe.get_roles()) or not frappe.has_permission(
+			"POS Opening Shift", "write", doc=shift
+		):
+			frappe.throw(_("You do not have permission to review this POS shift."), frappe.PermissionError)
+	if shift.docstatus != 1 or shift.status != "Open":
+		frappe.throw(_("Selected POS Opening Shift should be open."))
+	return shift
+
+
 def _process_invoice(invoice, invoice_field, company_currency, cash_mode, payments, taxes, summary):
 	"""Process a single invoice and update aggregates."""
 	conversion_rate = invoice.get("conversion_rate")
@@ -457,6 +499,7 @@ def _process_invoice(invoice, invoice_field, company_currency, cash_mode, paymen
 				"return_against": invoice.get("return_against"),
 				"collected_amount": 0,
 				"outstanding_amount": 0,
+				"current_outstanding_amount": 0,
 			}
 		)
 
@@ -473,7 +516,8 @@ def _process_invoice(invoice, invoice_field, company_currency, cash_mode, paymen
 	# Cash-basis figures are tracked alongside the accrual ones rather than
 	# replacing them: grand_total / net_total / taxes stay invoiced so they
 	# keep tying to the GL and to every existing report, while
-	# collected_amount / outstanding_total answer "what is in the drawer".
+	# collected_amount / outstanding_total preserve the original invoice tender split.
+	# Current receivables are separate display-only fields; do not adjust shift custody.
 	collected = base_grand_total if is_return else base_paid
 	outstanding = 0 if is_return else (base_grand_total - base_paid)
 
@@ -489,10 +533,11 @@ def _process_invoice(invoice, invoice_field, company_currency, cash_mode, paymen
 			"is_return": is_return,
 			"return_against": invoice.get("return_against") if is_return else None,
 			# Display-only (stripped before the child table set): what was
-			# actually taken on this invoice and what is still owed, used by
-			# the closing dialog badge.
+			# actually taken on this invoice, its original untendered value,
+			# and the authoritative current receivable balance.
 			"collected_amount": collected,
 			"outstanding_amount": outstanding,
+			"current_outstanding_amount": _current_invoice_outstanding(invoice, company_currency),
 		}
 	)
 
@@ -550,6 +595,7 @@ def _process_invoice(invoice, invoice_field, company_currency, cash_mode, paymen
 @frappe.whitelist()
 def make_closing_shift_from_opening(opening_shift):
 	opening_shift = json.loads(opening_shift)
+	opening_shift = _get_authorized_opening_shift(opening_shift.get("name")).as_dict()
 	doctype = "Sales Invoice"
 	invoice_field = "sales_invoice"
 
@@ -605,6 +651,8 @@ def make_closing_shift_from_opening(opening_shift):
 	# Process invoices
 	invoices = get_pos_invoices(opening_shift.get("name"), doctype)
 	for invoice in invoices:
+		if invoice.get("company") != opening_shift.get("company"):
+			frappe.throw(_("An invoice does not belong to the POS shift company."), frappe.PermissionError)
 		txn = _process_invoice(invoice, invoice_field, company_currency, cash_mode, payments, taxes, summary)
 		pos_transactions.append(txn)
 
@@ -667,7 +715,10 @@ def make_closing_shift_from_opening(opening_shift):
 			{
 				k: v
 				for k, v in txn.items()
-				if k not in ("is_return", "return_against", "collected_amount", "outstanding_amount")
+				if k not in (
+					"is_return", "return_against", "collected_amount", "outstanding_amount",
+					"current_outstanding_amount",
+				)
 			}
 			for txn in pos_transactions
 		],
@@ -685,6 +736,7 @@ def make_closing_shift_from_opening(opening_shift):
 			"returns_count": summary["returns_count"],
 			"sales_total": summary["sales_total"],
 			"sales_count": summary["sales_count"],
+			"current_outstanding_total": _current_outstanding_total(pos_transactions),
 			"expenses_total": expenses_total,
 			"expenses_count": len(pos_expenses_table),
 			"pos_expenses": pos_expenses_table,
