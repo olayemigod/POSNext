@@ -179,7 +179,7 @@
 									{{ currentOutstandingTotal === null ? __("Unavailable") : formatCurrency(currentOutstandingTotal) }}
 								</div>
 								<div class="text-amber-700 text-xs">
-									{{ __("Amount still owed on these invoices, not till cash") }}
+									{{ __("Receivable at preview time; not till cash") }}
 								</div>
 							</div>
 
@@ -336,9 +336,7 @@
 												class="px-1.5 py-0.5 text-xs font-medium bg-amber-100 text-amber-800 rounded"
 											>
 												{{
-													Number(invoice.current_outstanding_amount) < Number(invoice.grand_total)
-														? __("Partially Paid")
-														: __("On Account")
+													__("Outstanding")
 												}}
 											</span>
 										</div>
@@ -454,9 +452,7 @@
 													class="px-2 py-1 text-xs font-medium bg-amber-100 text-amber-800 rounded"
 												>
 													{{
-														Number(invoice.current_outstanding_amount) < Number(invoice.grand_total)
-															? __("Partially Paid")
-															: __("On Account")
+														__("Outstanding")
 													}}
 												</span>
 												<span

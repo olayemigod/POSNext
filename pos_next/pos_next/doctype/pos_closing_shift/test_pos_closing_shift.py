@@ -341,6 +341,8 @@ class TestCurrentOutstanding(unittest.TestCase):
 		self.assertEqual(_current_invoice_outstanding(invoice, "NGN"), 0)
 		self.assertIsNone(_current_outstanding_total([{"current_outstanding_amount": 5}, {}]))
 		self.assertEqual(_current_outstanding_total([]), 0)
+		self.assertIsNone(_current_invoice_outstanding({}, "NGN"))
+		self.assertEqual(_current_invoice_outstanding({"outstanding_amount": -10}, "NGN"), 0)
 
 	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
 	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_roles", return_value=["POSNext Cashier"])
@@ -358,6 +360,28 @@ class TestCurrentOutstanding(unittest.TestCase):
 		with patch.object(frappe.session, "user", "cashier"):
 			self.assertIs(_get_authorized_opening_shift("SHIFT"), shift)
 		shift.check_permission.assert_called_once_with("read")
+
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	def test_native_permission_denial_is_not_bypassed(self, get_doc):
+		shift = Mock(user="cashier", docstatus=1, status="Open")
+		shift.check_permission.side_effect = frappe.PermissionError
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "cashier"), self.assertRaises(frappe.PermissionError):
+			_get_authorized_opening_shift("SHIFT")
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_roles", return_value=["Sales Manager"])
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.has_permission")
+	def test_other_shift_requires_native_manager_write_permission(self, has_permission, roles, get_doc):
+		shift = Mock(user="cashier", docstatus=1, status="Open")
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "manager"):
+			has_permission.return_value = False
+			with self.assertRaises(frappe.PermissionError):
+				_get_authorized_opening_shift("SHIFT")
+			has_permission.return_value = True
+			self.assertIs(_get_authorized_opening_shift("SHIFT"), shift)
 
 
 class TestClosingShiftExpenseAggregation(FrappeTestCase):

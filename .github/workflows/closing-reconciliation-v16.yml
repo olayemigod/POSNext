@@ -1,0 +1,84 @@
+name: Closing reconciliation v16
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: closing-reconciliation-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: npm install --global yarn@1.22.22
+      - name: Install POS dependencies
+        working-directory: POS
+        run: yarn install --non-interactive
+      - name: Run closing reconciliation tests
+        working-directory: POS
+        run: yarn test:run src/utils/__tests__/closingReconciliation.spec.js
+      - name: Compile POS assets
+        working-directory: POS
+        run: yarn build
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: --health-cmd="redis-cli ping" --health-interval=10s --health-timeout=5s --health-retries=10
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - name: Install bench prerequisites
+        run: |
+          if ! pkg-config --exists mysqlclient && ! pkg-config --exists mariadb; then
+            sudo apt-get -o Acquire::Retries=3 update
+            sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends libmariadb-dev pkg-config
+          fi
+          python -m pip install --upgrade frappe-bench
+          npm install --global yarn@1.22.22
+      - name: Create pinned v16 bench
+        run: |
+          bench init --frappe-branch v16.52.0 --python "$(command -v python)" --skip-assets --skip-redis-config-generation frappe-bench
+          cd frappe-bench
+          bench set-config -g db_host 127.0.0.1
+          bench set-config -g redis_cache redis://127.0.0.1:6379
+          bench set-config -g redis_queue redis://127.0.0.1:6379
+          bench set-config -g redis_socketio redis://127.0.0.1:6379
+          bench get-app --branch v16.51.1 --skip-assets https://github.com/frappe/erpnext.git
+          bench get-app --skip-assets "$GITHUB_WORKSPACE"
+          uv pip install --python env/bin/python -e 'apps/frappe[test]' -e apps/erpnext -e apps/pos_next
+          test "$(git -C apps/pos_next rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+      - name: Install POSNext on isolated test site
+        working-directory: frappe-bench
+        run: |
+          bench new-site closing-ci.localhost --db-host 127.0.0.1 --mariadb-root-password root --admin-password admin --no-mariadb-socket
+          bench --site closing-ci.localhost install-app erpnext
+          bench --site closing-ci.localhost install-app pos_next
+          bench --site closing-ci.localhost set-config allow_tests true
+      - name: Run closing shift regression and expense integration
+        working-directory: frappe-bench
+        run: bench --site closing-ci.localhost run-tests --module pos_next.pos_next.doctype.pos_closing_shift.test_pos_closing_shift
+        env:
+          CI: "Yes"
