@@ -140,7 +140,7 @@
 								class="text-start bg-emerald-50 border border-emerald-200 rounded-lg p-3 md:p-4"
 							>
 								<div class="text-emerald-600 text-xs uppercase font-medium mb-1">
-									{{ __("Collected") }}
+									{{ __("Original Invoice Tender") }}
 								</div>
 								<div
 									class="text-lg md:text-2xl font-bold text-emerald-900 mb-0.5 md:mb-1 truncate"
@@ -148,7 +148,7 @@
 									{{ formatCurrency(collectedAmount) }}
 								</div>
 								<div class="text-emerald-600 text-xs">
-									{{ __("Money taken") }}
+									{{ __("Net tender on invoices") }}
 								</div>
 							</div>
 
@@ -158,7 +158,7 @@
 								class="text-start bg-amber-50 border border-amber-200 rounded-lg p-3 md:p-4"
 							>
 								<div class="text-amber-600 text-xs uppercase font-medium mb-1">
-									{{ __("On Account") }}
+									{{ __("Untendered at Sale") }}
 								</div>
 								<div
 									class="text-lg md:text-2xl font-bold text-amber-900 mb-0.5 md:mb-1 truncate"
@@ -166,7 +166,20 @@
 									{{ formatCurrency(outstandingTotal) }}
 								</div>
 								<div class="text-amber-600 text-xs">
-									{{ __("Not collected") }}
+									{{ __("Invoiced less original tender") }}
+								</div>
+							</div>
+
+							<!-- Current receivables are separate from original tender and till custody. -->
+							<div class="text-start bg-amber-50 border border-amber-200 rounded-lg p-3 md:p-4">
+								<div class="text-amber-700 text-xs uppercase font-medium mb-1">
+									{{ __("Current Outstanding") }}
+								</div>
+								<div class="text-lg md:text-2xl font-bold text-amber-900 truncate">
+									{{ currentOutstandingTotal === null ? __("Unavailable") : formatCurrency(currentOutstandingTotal) }}
+								</div>
+								<div class="text-amber-700 text-xs">
+									{{ __("Receivable at preview time; not till cash") }}
 								</div>
 							</div>
 
@@ -319,13 +332,11 @@
 												{{ __("Return") }}
 											</span>
 											<span
-												v-else-if="invoice.outstanding_amount > 0"
+												v-else-if="invoice.current_outstanding_amount > 0"
 												class="px-1.5 py-0.5 text-xs font-medium bg-amber-100 text-amber-800 rounded"
 											>
 												{{
-													Number(invoice.collected_amount) > 0
-														? __("Partially Paid")
-														: __("On Account")
+													__("Outstanding")
 												}}
 											</span>
 										</div>
@@ -341,12 +352,12 @@
 										</span>
 									</div>
 									<div
-										v-if="invoice.outstanding_amount > 0"
+										v-if="invoice.current_outstanding_amount > 0"
 										class="text-xs text-amber-700 mb-1"
 									>
 										{{
-											__("Unpaid: {0}", [
-												formatCurrency(invoice.outstanding_amount),
+											__("Amount due: {0}", [
+												formatCurrency(invoice.current_outstanding_amount),
 											])
 										}}
 									</div>
@@ -437,13 +448,11 @@
 													{{ __("Return") }}
 												</span>
 												<span
-													v-else-if="invoice.outstanding_amount > 0"
+													v-else-if="invoice.current_outstanding_amount > 0"
 													class="px-2 py-1 text-xs font-medium bg-amber-100 text-amber-800 rounded"
 												>
 													{{
-														Number(invoice.collected_amount) > 0
-															? __("Partially Paid")
-															: __("On Account")
+														__("Outstanding")
 													}}
 												</span>
 												<span
@@ -475,13 +484,13 @@
 													{{ formatCurrency(invoice.grand_total) }}
 												</span>
 												<div
-													v-if="invoice.outstanding_amount > 0"
+													v-if="invoice.current_outstanding_amount > 0"
 													class="text-xs text-amber-700"
 												>
 													{{
-														__("Unpaid: {0}", [
+														__("Amount due: {0}", [
 															formatCurrency(
-																invoice.outstanding_amount
+																invoice.current_outstanding_amount
 															),
 														])
 													}}
@@ -621,22 +630,19 @@
 									</p>
 								</div>
 								<div
-									v-if="shouldShowSummary && getTotalDifference !== 0"
+									v-if="shouldShowSummary && reconciliation.complete && reconciliation.absolute > 0"
 									class="text-start sm:text-end"
 								>
 									<div class="text-xs mb-1 text-gray-500 uppercase">
-										{{ __("Total Variance") }}
+										{{ __("Total Absolute Variance") }}
 									</div>
 									<div
 										:class="[
 											'text-lg md:text-xl font-bold',
-											getTotalDifference > 0
-												? 'text-blue-600'
-												: 'text-red-600',
+											'text-amber-700',
 										]"
 									>
-										{{ getTotalDifference > 0 ? "+" : ""
-										}}{{ formatCurrency(Math.abs(getTotalDifference)) }}
+										{{ formatCurrency(reconciliation.absolute) }}
 									</div>
 								</div>
 							</div>
@@ -703,7 +709,9 @@
 									:key="idx"
 									:class="[
 										'border rounded-lg p-3 md:p-5 transition-all',
-										payment.difference === 0
+										!isCountedPayment(payment)
+											? 'border-gray-200 bg-white'
+											: payment.difference === 0
 											? 'border-green-200 bg-green-50'
 											: payment.difference > 0
 											? 'border-blue-200 bg-blue-50'
@@ -761,10 +769,7 @@
 
 										<!-- Status Badge -->
 										<div
-											v-if="
-												payment.closing_amount !== null &&
-												payment.closing_amount !== undefined
-											"
+											v-if="isCountedPayment(payment)"
 											class="flex-shrink-0"
 										>
 											<span
@@ -884,9 +889,7 @@
 									<!-- Difference Alert -->
 									<div
 										v-if="
-											payment.closing_amount !== null &&
-											payment.closing_amount !== undefined &&
-											payment.difference !== 0
+											isCountedPayment(payment) && payment.difference !== 0
 										"
 										class="text-start mt-2 md:mt-3 p-2 md:p-3 rounded-lg"
 										:class="[
@@ -907,8 +910,8 @@
 												>
 													{{
 														payment.difference > 0
-															? __("Cash Over")
-															: __("Cash Short")
+															? __("Payment Overage")
+															: __("Payment Shortage")
 													}}
 												</p>
 												<p
@@ -962,7 +965,7 @@
 										{{ __("Total Actual") }}
 									</p>
 									<p class="text-base md:text-xl font-semibold text-gray-900">
-										{{ formatCurrency(getTotalActual) }}
+										{{ reconciliation.complete ? formatCurrency(getTotalActual) : __("Pending counts") }}
 									</p>
 								</div>
 								<div>
@@ -972,22 +975,33 @@
 									<p
 										:class="[
 											'text-base md:text-xl font-bold',
-											getTotalDifference === 0
+											!reconciliation.complete
+												? 'text-gray-600'
+												: reconciliation.balanced
 												? 'text-green-600'
-												: getTotalDifference > 0
-												? 'text-blue-600'
-												: 'text-red-600',
+												: 'text-amber-700',
 										]"
 									>
-										{{
-											getTotalDifference === 0
-												? "✓ "
-												: getTotalDifference > 0
-												? "+"
-												: ""
-										}}{{ formatCurrency(Math.abs(getTotalDifference)) }}
+										{{ !reconciliation.complete ? __("Pending counts") : (getTotalDifference > 0 ? "+" : "") + formatCurrency(getTotalDifference) }}
 									</p>
 								</div>
+							</div>
+							<div v-if="reconciliation.complete" class="mt-3 border-t border-gray-200 pt-3">
+								<p v-if="reconciliation.balanced" class="text-sm font-semibold text-green-700">
+									{{ __("All payment methods balanced") }}
+								</p>
+								<template v-else>
+									<p class="text-sm font-semibold text-amber-700">
+										{{ __("Exceptions detected — review payment methods") }}
+									</p>
+									<p class="mt-1 text-xs md:text-sm text-gray-700">
+										{{ __("Overages: {0} · Shortages: {1} · Total absolute variance: {2}", [
+											formatCurrency(reconciliation.overage),
+											formatCurrency(reconciliation.shortage),
+											formatCurrency(reconciliation.absolute),
+										]) }}
+									</p>
+								</template>
 							</div>
 						</div>
 					</div>
@@ -1185,6 +1199,8 @@ import { usePOSSettingsStore } from "../stores/posSettings";
 import { usePOSShiftStore } from "../stores/posShift";
 import { printEODReport } from "../utils/printEod";
 import TranslatedHTML from "./common/TranslatedHTML.vue";
+import { roundCurrency } from "../utils/currency";
+import { isCountedPayment, summarizeReconciliation } from "../utils/closingReconciliation";
 
 const props = defineProps({
 	modelValue: {
@@ -1272,9 +1288,9 @@ async function loadClosingData() {
 			data.payment_reconciliation = data.payment_reconciliation.map((payment) =>
 				reactive({
 					...payment,
-					closing_amount: payment.closing_amount ?? 0,
-					difference: 0,
-					_touched: true,
+					closing_amount: null,
+					difference: null,
+					_touched: false,
 				})
 			);
 
@@ -1298,9 +1314,9 @@ async function loadClosingData() {
 }
 
 function calculateDifference(payment) {
-	const closing = Number.parseFloat(payment.closing_amount) || 0;
-	const expected = Number.parseFloat(payment.expected_amount) || 0;
-	payment.difference = closing - expected;
+	payment.difference = isCountedPayment(payment)
+		? roundCurrency(Number(payment.closing_amount) - Number(payment.expected_amount))
+		: null;
 }
 
 // New function to handle closing amount updates with proper reactivity
@@ -1310,21 +1326,13 @@ function updateClosingAmount(payment, value) {
 	calculateDifference(payment);
 }
 
-const canSubmit = computed(() => {
-	if (!closingData.value || !closingData.value.payment_reconciliation) return false;
-
-	// Check if all closing amounts have been manually entered
-	return closingData.value.payment_reconciliation.every(
-		(payment) =>
-			payment._touched &&
-			payment.closing_amount !== null &&
-			payment.closing_amount !== undefined &&
-			payment.closing_amount !== ""
-	);
-});
+const reconciliation = computed(() =>
+	summarizeReconciliation(closingData.value?.payment_reconciliation || [])
+);
+const canSubmit = computed(() => reconciliation.value.complete);
 
 async function submitClosing() {
-	if (!closingData.value) return;
+	if (!closingData.value || !canSubmit.value) return;
 
 	try {
 		errorMessage.value = ""; // Clear any previous errors
@@ -1337,7 +1345,14 @@ async function submitClosing() {
 		}
 
 		// Submit to server
-		const result = await submitResource.submit({ closing_shift: closingData.value });
+		const closingDocument = { ...closingData.value };
+		delete closingDocument.current_outstanding_total;
+		closingDocument.pos_transactions = (closingDocument.pos_transactions || []).map((row) => {
+			const transaction = { ...row };
+			delete transaction.current_outstanding_amount;
+			return transaction;
+		});
+		const result = await submitResource.submit({ closing_shift: closingDocument });
 		const closingShiftName = result?.name ?? submitResource.data?.name;
 		if (closingShiftName) {
 			try {
@@ -1414,7 +1429,7 @@ const reconciliationMessage = computed(() => {
 	if (showSuccessReport.value && hideExpectedAmount.value) {
 		return "Shift closed successfully - Review the final reconciliation below";
 	}
-	return "Count your cash and enter actual amounts below";
+	return "Count and enter actual amounts for each payment method";
 });
 
 // Computed properties for real-time recalculation
@@ -1475,16 +1490,20 @@ function sumTransactions(field) {
 	return rows.reduce((sum, r) => sum + Number(r[field] || 0), 0);
 }
 
-// Money actually taken during the shift.
+// Original net invoice tender; later allocations belong to a separate metric.
 const collectedAmount = computed(() => {
 	if (!closingData.value) return 0;
 	return Number(closingData.value.collected_amount ?? sumTransactions("collected_amount"));
 });
 
-// Invoiced value still owed by customers (credit and partially-paid sales).
+// Original invoiced value not tendered at sale (historical tender split).
 const outstandingTotal = computed(() => {
 	if (!closingData.value) return 0;
 	return Number(closingData.value.outstanding_total ?? sumTransactions("outstanding_amount"));
+});
+const currentOutstandingTotal = computed(() => {
+	const value = closingData.value?.current_outstanding_total;
+	return value === null || value === undefined ? null : Number(value);
 });
 const getTotalExpected = computed(() => {
 	if (!closingData.value || !closingData.value.payment_reconciliation) return 0;
@@ -1502,9 +1521,7 @@ const getTotalActual = computed(() => {
 	);
 });
 
-const getTotalDifference = computed(() => {
-	return getTotalActual.value - getTotalExpected.value;
-});
+const getTotalDifference = computed(() => reconciliation.value.net);
 
 function getSalesForPayment(payment) {
 	return (

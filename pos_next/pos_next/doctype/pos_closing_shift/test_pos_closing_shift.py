@@ -10,6 +10,7 @@ Run via::
 
 import json
 import unittest
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
@@ -17,6 +18,9 @@ from frappe.utils import flt
 
 from pos_next.api import expenses
 from pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift import (
+	_current_invoice_outstanding,
+	_current_outstanding_total,
+	_get_authorized_opening_shift,
 	_process_invoice,
 	make_closing_shift_from_opening,
 )
@@ -307,6 +311,77 @@ class TestPOSClosingShift(unittest.TestCase):
 		vat = next(t for t in taxes if t.account_head == "VAT - T")
 		self.assertEqual(vat.amount, 1)
 		self.assertEqual(summary["net_total"] + vat.amount, summary["grand_total"])
+
+
+class TestCurrentOutstanding(unittest.TestCase):
+	def test_later_payment_does_not_change_original_tender(self):
+		summary = _empty_summary()
+		payments, taxes = [], []
+		rows = []
+		for name, balance in (("INV-PAID", 0), ("INV-PARTIAL", 5000)):
+			invoice = _invoice(name, 10000, 5000, payments=[
+				frappe._dict({"mode_of_payment": "Bank", "amount": 5000, "base_amount": 5000})
+			])
+			invoice.update(outstanding_amount=balance, party_account_currency="USD")
+			rows.append(_process_invoice(invoice, "sales_invoice", "USD", "Cash", payments, taxes, summary))
+		self.assertEqual(summary["outstanding_total"], 10000)
+		self.assertEqual(summary["collected_total"], 10000)
+		self.assertEqual(payments[0].expected_amount, 10000)
+		self.assertEqual([r.current_outstanding_amount for r in rows], [0, 5000])
+		self.assertEqual(_current_outstanding_total(rows), 5000)
+
+	def test_receivable_currency_and_unknown_balance(self):
+		invoice = frappe._dict(currency="USD", party_account_currency="USD", conversion_rate=1500, outstanding_amount=5)
+		self.assertEqual(_current_invoice_outstanding(invoice, "NGN"), 7500)
+		invoice.update(party_account_currency="NGN", outstanding_amount=7500)
+		self.assertEqual(_current_invoice_outstanding(invoice, "NGN"), 7500)
+		invoice.party_account_currency = "EUR"
+		self.assertIsNone(_current_invoice_outstanding(invoice, "NGN"))
+		invoice.is_return = 1
+		self.assertEqual(_current_invoice_outstanding(invoice, "NGN"), 0)
+		self.assertIsNone(_current_outstanding_total([{"current_outstanding_amount": 5}, {}]))
+		self.assertEqual(_current_outstanding_total([]), 0)
+		self.assertIsNone(_current_invoice_outstanding({}, "NGN"))
+		self.assertEqual(_current_invoice_outstanding({"outstanding_amount": -10}, "NGN"), 0)
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_roles", return_value=["POSNext Cashier"])
+	def test_other_cashier_cannot_preview_shift(self, roles, get_doc):
+		shift = Mock(user="other", docstatus=1, status="Open")
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "cashier"), self.assertRaises(frappe.PermissionError):
+			_get_authorized_opening_shift("SHIFT")
+		shift.check_permission.assert_called_once_with("read")
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	def test_own_shift_uses_authoritative_document(self, get_doc):
+		shift = Mock(user="cashier", docstatus=1, status="Open")
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "cashier"):
+			self.assertIs(_get_authorized_opening_shift("SHIFT"), shift)
+		shift.check_permission.assert_called_once_with("read")
+
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	def test_native_permission_denial_is_not_bypassed(self, get_doc):
+		shift = Mock(user="cashier", docstatus=1, status="Open")
+		shift.check_permission.side_effect = frappe.PermissionError
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "cashier"), self.assertRaises(frappe.PermissionError):
+			_get_authorized_opening_shift("SHIFT")
+
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_doc")
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.get_roles", return_value=["Sales Manager"])
+	@patch("pos_next.pos_next.doctype.pos_closing_shift.pos_closing_shift.frappe.has_permission")
+	def test_other_shift_requires_native_manager_write_permission(self, has_permission, roles, get_doc):
+		shift = Mock(user="cashier", docstatus=1, status="Open")
+		get_doc.return_value = shift
+		with patch.object(frappe.session, "user", "manager"):
+			has_permission.return_value = False
+			with self.assertRaises(frappe.PermissionError):
+				_get_authorized_opening_shift("SHIFT")
+			has_permission.return_value = True
+			self.assertIs(_get_authorized_opening_shift("SHIFT"), shift)
 
 
 class TestClosingShiftExpenseAggregation(FrappeTestCase):
