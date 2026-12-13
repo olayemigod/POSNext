@@ -73,13 +73,18 @@ jobs:
           bench set-config -g redis_queue redis://127.0.0.1:6379
           bench set-config -g redis_socketio redis://127.0.0.1:6379
           bench get-app --branch v16.51.1 --skip-assets https://github.com/frappe/erpnext.git
+          bench get-app --branch version-16 --skip-assets https://github.com/frappe/payments.git
+          git -C apps/payments fetch --no-tags --depth=1 upstream cca07d9f9392e2ea0e521c5975151db9e4b6c321
+          git -C apps/payments checkout cca07d9f9392e2ea0e521c5975151db9e4b6c321
+          bench setup requirements --python payments
           bench get-app --skip-assets "$GITHUB_WORKSPACE"
-          uv pip install --python env/bin/python -e 'apps/frappe[test]' -e apps/erpnext -e apps/pos_next
+          uv pip install --python env/bin/python -e 'apps/frappe[test]' -e apps/erpnext -e apps/payments -e apps/pos_next
           test "$(git -C apps/pos_next rev-parse HEAD)" = "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
       - name: Install POSNext on isolated test site
         working-directory: frappe-bench
         run: |
           bench new-site closing-ci.localhost --db-host 127.0.0.1 --mariadb-root-password root --admin-password admin --no-mariadb-socket
+          bench --site closing-ci.localhost install-app payments
           bench --site closing-ci.localhost install-app erpnext
           bench --site closing-ci.localhost install-app pos_next
           bench --site closing-ci.localhost set-config allow_tests true
